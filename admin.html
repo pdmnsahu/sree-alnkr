@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Admin - Shree Jewellers</title>
+<link rel="stylesheet" href="css/style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+
+<header>
+  <a href="index.html" class="logo">✨ Shree Jewellers — Admin</a>
+  <nav><button class="btn secondary" id="logout-btn" style="display:none;">Log Out</button></nav>
+</header>
+
+<main>
+  <!-- LOGIN -->
+  <div id="login-section" style="max-width:400px; margin:60px auto;">
+    <h2>Admin Login</h2>
+    <form id="login-form">
+      <label>Email</label>
+      <input type="email" id="login-email" required>
+      <label>Password</label>
+      <input type="password" id="login-password" required>
+      <button class="btn" style="width:100%;">Log In</button>
+    </form>
+    <p id="login-error" style="color:#b00020;"></p>
+  </div>
+
+  <!-- DASHBOARD (shown after login) -->
+  <div id="dashboard" style="display:none;">
+
+    <section style="margin-bottom:40px;">
+      <h2>Today's Metal Rates</h2>
+      <form id="rate-form" style="max-width:400px;">
+        <label>Gold rate (₹ per gram)</label>
+        <input type="number" id="gold-rate" step="0.01" required>
+        <label>Silver rate (₹ per gram)</label>
+        <input type="number" id="silver-rate" step="0.01" required>
+        <button class="btn">Update Today's Rate</button>
+      </form>
+      <p id="rate-msg"></p>
+    </section>
+
+    <section style="margin-bottom:40px;">
+      <h2>Add / Edit Product</h2>
+      <form id="product-form" style="max-width:500px;">
+        <input type="hidden" id="product-id">
+        <label>Name</label>
+        <input type="text" id="p-name" required>
+        <label>Category</label>
+        <input type="text" id="p-category" required placeholder="e.g. rings, necklaces, bangles">
+        <label>Metal Type</label>
+        <select id="p-metal" style="width:100%; padding:10px; margin-bottom:14px;">
+          <option value="gold">Gold</option>
+          <option value="silver">Silver</option>
+        </select>
+        <label>Purity (e.g. 22K, 18K, 925)</label>
+        <input type="text" id="p-purity">
+        <label>Weight (grams)</label>
+        <input type="number" id="p-weight" step="0.01" required>
+        <label>Making Charges (₹)</label>
+        <input type="number" id="p-making" step="0.01" required>
+        <label>GST %</label>
+        <input type="number" id="p-gst" step="0.01" value="3" required>
+        <label>Certificate Info (e.g. "BIS Hallmarked")</label>
+        <input type="text" id="p-cert">
+        <label>Description</label>
+        <textarea id="p-desc" rows="3"></textarea>
+        <label>Image URLs (one per line - upload images to Supabase Storage first, paste public URLs here)</label>
+        <textarea id="p-images" rows="3" placeholder="https://...&#10;https://..."></textarea>
+        <label><input type="checkbox" id="p-instock" checked style="width:auto; margin-right:6px;"> In Stock</label>
+        <br><br>
+        <button class="btn">Save Product</button>
+        <button type="button" class="btn secondary" id="clear-form-btn">Clear / New</button>
+      </form>
+      <p id="product-msg"></p>
+    </section>
+
+    <section>
+      <h2>Existing Products</h2>
+      <div id="product-list"><p>Loading...</p></div>
+    </section>
+
+  </div>
+</main>
+
+<script src="js/config.js"></script>
+<script>
+// ---------- AUTH ----------
+async function checkSession() {
+  const { data: { session } } = await supabaseClient.auth.getSession();
+  if (session) {
+    document.getElementById('login-section').style.display = 'none';
+    document.getElementById('dashboard').style.display = 'block';
+    document.getElementById('logout-btn').style.display = 'inline-block';
+    loadTodayRate();
+    loadProductList();
+  }
+}
+
+document.getElementById('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const email = document.getElementById('login-email').value;
+  const password = document.getElementById('login-password').value;
+  const { error } = await supabaseClient.auth.signInWithPassword({ email, password });
+  if (error) {
+    document.getElementById('login-error').textContent = error.message;
+  } else {
+    checkSession();
+  }
+});
+
+document.getElementById('logout-btn').addEventListener('click', async () => {
+  await supabaseClient.auth.signOut();
+  window.location.reload();
+});
+
+// ---------- RATES ----------
+async function loadTodayRate() {
+  const { data } = await supabaseClient
+    .from('gold_rates')
+    .select('*')
+    .order('rate_date', { ascending: false })
+    .limit(1)
+    .single();
+  if (data) {
+    document.getElementById('gold-rate').value = data.gold_rate_per_gram;
+    document.getElementById('silver-rate').value = data.silver_rate_per_gram;
+  }
+}
+
+document.getElementById('rate-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const today = new Date().toISOString().split('T')[0];
+  const { error } = await supabaseClient.from('gold_rates').upsert({
+    rate_date: today,
+    gold_rate_per_gram: parseFloat(document.getElementById('gold-rate').value),
+    silver_rate_per_gram: parseFloat(document.getElementById('silver-rate').value),
+  }, { onConflict: 'rate_date' });
+  document.getElementById('rate-msg').textContent = error ? error.message : 'Rate updated ✓';
+});
+
+// ---------- PRODUCTS ----------
+document.getElementById('product-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('product-id').value;
+  const payload = {
+    name: document.getElementById('p-name').value,
+    category: document.getElementById('p-category').value,
+    metal_type: document.getElementById('p-metal').value,
+    purity: document.getElementById('p-purity').value,
+    weight_grams: parseFloat(document.getElementById('p-weight').value),
+    making_charges: parseFloat(document.getElementById('p-making').value),
+    gst_percent: parseFloat(document.getElementById('p-gst').value),
+    certificate_info: document.getElementById('p-cert').value,
+    description: document.getElementById('p-desc').value,
+    images: document.getElementById('p-images').value.split('\n').map(s => s.trim()).filter(Boolean),
+    in_stock: document.getElementById('p-instock').checked,
+  };
+
+  let error;
+  if (id) {
+    ({ error } = await supabaseClient.from('products').update(payload).eq('id', id));
+  } else {
+    ({ error } = await supabaseClient.from('products').insert(payload));
+  }
+
+  document.getElementById('product-msg').textContent = error ? error.message : 'Saved ✓';
+  if (!error) {
+    document.getElementById('product-form').reset();
+    document.getElementById('product-id').value = '';
+    loadProductList();
+  }
+});
+
+document.getElementById('clear-form-btn').addEventListener('click', () => {
+  document.getElementById('product-form').reset();
+  document.getElementById('product-id').value = '';
+});
+
+async function loadProductList() {
+  const { data: products, error } = await supabaseClient
+    .from('products')
+    .select('*')
+    .order('created_at', { ascending: false });
+
+  const container = document.getElementById('product-list');
+  if (error) { container.innerHTML = '<p>Error loading products.</p>'; return; }
+  if (!products.length) { container.innerHTML = '<p>No products yet.</p>'; return; }
+
+  container.innerHTML = products.map(p => `
+    <div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #e8ddd0;">
+      <div>
+        <strong>${p.name}</strong> — ${p.metal_type} ${p.purity || ''}, ${p.weight_grams}g
+        ${p.in_stock ? '' : '<span style="color:#b00020;"> (out of stock)</span>'}
+      </div>
+      <div>
+        <button class="btn secondary" onclick='editProduct(${JSON.stringify(p).replace(/'/g, "&apos;")})'>Edit</button>
+        <button class="btn secondary" onclick="deleteProduct('${p.id}')">Delete</button>
+      </div>
+    </div>
+  `).join('');
+}
+
+function editProduct(p) {
+  document.getElementById('product-id').value = p.id;
+  document.getElementById('p-name').value = p.name;
+  document.getElementById('p-category').value = p.category;
+  document.getElementById('p-metal').value = p.metal_type;
+  document.getElementById('p-purity').value = p.purity || '';
+  document.getElementById('p-weight').value = p.weight_grams;
+  document.getElementById('p-making').value = p.making_charges;
+  document.getElementById('p-gst').value = p.gst_percent;
+  document.getElementById('p-cert').value = p.certificate_info || '';
+  document.getElementById('p-desc').value = p.description || '';
+  document.getElementById('p-images').value = (p.images || []).join('\n');
+  document.getElementById('p-instock').checked = p.in_stock;
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+async function deleteProduct(id) {
+  if (!confirm('Delete this product?')) return;
+  const { error } = await supabaseClient.from('products').delete().eq('id', id);
+  if (!error) loadProductList();
+}
+
+checkSession();
+</script>
+
+</body>
+</html>

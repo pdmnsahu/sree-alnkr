@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Shree Jewellers - Fine Gold & Silver Jewellery</title>
+<link rel="stylesheet" href="css/style.css">
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+<body>
+
+<header>
+  <a href="#home" class="logo" onclick="navigate('home')">✨ Shree Jewellers</a>
+  <nav>
+    <a href="#home" onclick="navigate('home')">Shop</a>
+    <a href="#cart" class="cart-link" onclick="navigate('cart')">Cart <span id="cart-count">0</span></a>
+  </nav>
+</header>
+
+<div class="rate-banner" id="rate-banner">Loading today's gold & silver rates...</div>
+
+<main id="app">
+  <p>Loading...</p>
+</main>
+
+<footer>Shree Jewellers &middot; BIS Hallmarked Jewellery &middot; All prices include GST</footer>
+
+<script src="js/config.js"></script>
+<script src="js/cart.js"></script>
+<script>
+// ===================================================================
+// Single-page app: one HTML shell, JS swaps the #app content based on
+// the URL hash. Views: #home, #product?id=X, #cart, #checkout, #success?id=X
+// ===================================================================
+
+let allProducts = [];
+let rates = { gold_rate_per_gram: 0, silver_rate_per_gram: 0 };
+
+function parseHash() {
+  const hash = window.location.hash.slice(1) || 'home';
+  const [view, queryString] = hash.split('?');
+  const params = new URLSearchParams(queryString || '');
+  return { view, params };
+}
+
+function navigate(view, params = '') {
+  window.location.hash = params ? `${view}?${params}` : view;
+}
+
+window.addEventListener('hashchange', render);
+window.addEventListener('DOMContentLoaded', init);
+
+async function init() {
+  rates = await getLatestRates();
+  document.getElementById('rate-banner').textContent =
+    `Today's Rate — Gold: ₹${rates.gold_rate_per_gram}/g · Silver: ₹${rates.silver_rate_per_gram}/g`;
+
+  const { data, error } = await supabaseClient
+    .from('products')
+    .select('*')
+    .eq('in_stock', true)
+    .order('created_at', { ascending: false });
+
+  if (!error) allProducts = data;
+  render();
+}
+
+function render() {
+  const { view, params } = parseHash();
+  if (view === 'product') return renderProductView(params.get('id'));
+  if (view === 'cart') return renderCartView();
+  if (view === 'checkout') return renderCheckoutView();
+  if (view === 'success') return renderSuccessView(params.get('id'));
+  return renderHomeView();
+}
+
+// ---------- HOME ----------
+function renderHomeView() {
+  const categories = [...new Set(allProducts.map(p => p.category))];
+  document.getElementById('app').innerHTML = `
+    <h1 style="text-align:center; margin-bottom:28px;">Our Collection</h1>
+    <div style="display:flex; justify-content:center; gap:10px; margin-bottom:24px; flex-wrap:wrap;">
+      <button class="btn secondary" onclick="renderProductGrid(allProducts)">All</button>
+      ${categories.map(c => `<button class="btn secondary" onclick="renderProductGrid(allProducts.filter(p => p.category === '${c}'))">${c}</button>`).join('')}
+    </div>
+    <div class="grid" id="product-grid"></div>
+  `;
+  renderProductGrid(allProducts);
+}
+
+function renderProductGrid(products) {
+  const grid = document.getElementById('product-grid');
+  if (!products.length) {
+    grid.innerHTML = '<div class="empty-state">No products in this category yet.</div>';
+    return;
+  }
+  grid.innerHTML = products.map(p => {
+    const price = calculateUnitPrice(p, rates);
+    const img = (p.images && p.images[0]) || 'https://placehold.co/400x400?text=No+Image';
+    return `
+      <a class="card" href="#product?id=${p.id}">
+        <img src="${img}" alt="${p.name}">
+        <div class="card-body">
+          <h3>${p.name}</h3>
+          <div class="meta">${p.metal_type.toUpperCase()} ${p.purity || ''} · ${p.weight_grams}g</div>
+          <div class="price">₹${price.toLocaleString('en-IN')}</div>
+        </div>
+      </a>`;
+  }).join('');
+}
+
+// ---------- PRODUCT ----------
+async function renderProductView(id) {
+  let product = allProducts.find(p => p.id === id);
+  if (!product) {
+    const { data } = await supabaseClient.from('products').select('*').eq('id', id).single();
+    product = data;
+  }
+  if (!product) {
+    document.getElementById('app').innerHTML = '<p>Product not found.</p>';
+    return;
+  }
+
+  const ratePerGram = product.metal_type === 'gold' ? rates.gold_rate_per_gram : rates.silver_rate_per_gram;
+  const metalCost = ratePerGram * product.weight_grams;
+  const beforeGst = metalCost + Number(product.making_charges);
+  const gstAmount = beforeGst * (Number(product.gst_percent) / 100);
+  const total = beforeGst + gstAmount;
+  const images = (product.images && product.images.length) ? product.images : ['https://placehold.co/500x500?text=No+Image'];
+
+  document.getElementById('app').innerHTML = `
+    <div class="product-detail">
+      <div class="images">${images.map(img => `<img src="${img}" alt="${product.name}">`).join('')}</div>
+      <div class="info">
+        ${product.certificate_info ? `<div class="badge">✓ ${product.certificate_info}</div>` : ''}
+        <h1>${product.name}</h1>
+        <p style="color:#7a6f63;">${product.metal_type.toUpperCase()} ${product.purity || ''} · ${product.weight_grams}g</p>
+        <p>${product.description || ''}</p>
+        <div class="price-breakdown">
+          <div><span>Metal cost (${product.weight_grams}g × ₹${ratePerGram}/g)</span><span>₹${metalCost.toFixed(2)}</span></div>
+          <div><span>Making charges</span><span>₹${Number(product.making_charges).toFixed(2)}</span></div>
+          <div><span>GST (${product.gst_percent}%)</span><span>₹${gstAmount.toFixed(2)}</span></div>
+          <div class="total"><span>Total</span><span>₹${total.toFixed(2)}</span></div>
+        </div>
+        ${product.in_stock
+          ? `<button class="btn" id="add-btn">Add to Cart</button>`
+          : `<button class="btn" disabled style="opacity:0.5;">Out of Stock</button>`}
+      </div>
+    </div>
+  `;
+  const addBtn = document.getElementById('add-btn');
+  if (addBtn) {
+    addBtn.onclick = () => {
+      addToCart(product.id, 1);
+      addBtn.textContent = 'Added ✓';
+      setTimeout(() => (addBtn.textContent = 'Add to Cart'), 1200);
+    };
+  }
+}
+
+// ---------- CART ----------
+async function renderCartView() {
+  const cart = getCart();
+  if (!cart.length) {
+    document.getElementById('app').innerHTML = '<div class="empty-state">Your cart is empty.<br><a href="#home" class="btn" style="margin-top:12px;">Browse Collection</a></div>';
+    return;
+  }
+
+  const ids = cart.map(i => i.product_id);
+  const { data: products } = await supabaseClient.from('products').select('*').in('id', ids);
+
+  let total = 0;
+  const rows = cart.map(item => {
+    const product = products.find(p => p.id === item.product_id);
+    if (!product) return '';
+    const unitPrice = calculateUnitPrice(product, rates);
+    const lineTotal = unitPrice * item.qty;
+    total += lineTotal;
+    return `
+      <tr>
+        <td>${product.name}</td>
+        <td>₹${unitPrice.toLocaleString('en-IN')}</td>
+        <td><input type="number" min="1" value="${item.qty}" onchange="updateQty('${product.id}', parseInt(this.value)); renderCartView();"></td>
+        <td>₹${lineTotal.toLocaleString('en-IN')}</td>
+        <td><button class="btn secondary" onclick="removeFromCart('${product.id}'); renderCartView();">Remove</button></td>
+      </tr>`;
+  }).join('');
+
+  document.getElementById('app').innerHTML = `
+    <h1>Your Cart</h1>
+    <table class="cart-table">
+      <thead><tr><th>Item</th><th>Price</th><th>Qty</th><th>Subtotal</th><th></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <h2 style="text-align:right;">Total: ₹${total.toLocaleString('en-IN')}</h2>
+    <div style="text-align:right;"><a href="#checkout" class="btn">Proceed to Checkout</a></div>
+  `;
+}
+
+// ---------- CHECKOUT ----------
+async function renderCheckoutView() {
+  const cart = getCart();
+  if (!cart.length) { navigate('cart'); return; }
+
+  const ids = cart.map(i => i.product_id);
+  const { data: products } = await supabaseClient.from('products').select('*').in('id', ids);
+
+  let total = 0;
+  const lines = cart.map(item => {
+    const product = products.find(p => p.id === item.product_id);
+    const unitPrice = calculateUnitPrice(product, rates);
+    total += unitPrice * item.qty;
+    return `<div style="display:flex;justify-content:space-between;"><span>${product.name} × ${item.qty}</span><span>₹${(unitPrice*item.qty).toLocaleString('en-IN')}</span></div>`;
+  }).join('');
+
+  document.getElementById('app').innerHTML = `
+    <div style="max-width:500px; margin:0 auto;">
+      <h1>Checkout</h1>
+      <div class="price-breakdown">${lines}<div class="total"><span>Total</span><span>₹${total.toLocaleString('en-IN')}</span></div></div>
+      <form id="checkout-form">
+        <label>Full Name</label>
+        <input type="text" id="name" required>
+        <label>Phone Number</label>
+        <input type="tel" id="phone" required pattern="[0-9]{10}" placeholder="10-digit mobile number">
+        <label>Email (optional)</label>
+        <input type="email" id="email">
+        <label>Delivery Address</label>
+        <textarea id="address" rows="3" required></textarea>
+        <button type="submit" class="btn" style="width:100%;" id="pay-btn">Pay Now</button>
+      </form>
+      <p id="error-msg" style="color:#b00020;"></p>
+    </div>
+  `;
+
+  document.getElementById('checkout-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const payBtn = document.getElementById('pay-btn');
+    const errorMsg = document.getElementById('error-msg');
+    errorMsg.textContent = '';
+    payBtn.disabled = true;
+    payBtn.textContent = 'Processing...';
+
+    const customer = {
+      name: document.getElementById('name').value,
+      phone: document.getElementById('phone').value,
+      email: document.getElementById('email').value,
+      address: document.getElementById('address').value,
+    };
+
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/create-order`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: cart, customer }),
+      });
+      const orderData = await res.json();
+      if (!res.ok) throw new Error(orderData.error || 'Could not create order');
+
+      const rzp = new Razorpay({
+        key: orderData.key_id,
+        amount: orderData.amount,
+        currency: orderData.currency,
+        name: 'Shree Jewellers',
+        description: 'Jewellery Purchase',
+        order_id: orderData.razorpay_order_id,
+        prefill: { name: customer.name, contact: customer.phone, email: customer.email },
+        handler: async function (response) {
+          const verifyRes = await fetch(`${BACKEND_URL}/api/verify-payment`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              razorpay_order_id: response.razorpay_order_id,
+              razorpay_payment_id: response.razorpay_payment_id,
+              razorpay_signature: response.razorpay_signature,
+              db_order_id: orderData.db_order_id,
+            }),
+          });
+          const verifyData = await verifyRes.json();
+          if (verifyData.success) {
+            clearCart();
+            navigate('success', `id=${orderData.db_order_id}`);
+          } else {
+            errorMsg.textContent = 'Payment verification failed. Please contact us if money was deducted.';
+          }
+        },
+        modal: {
+          ondismiss: function () {
+            payBtn.disabled = false;
+            payBtn.textContent = 'Pay Now';
+          },
+        },
+        theme: { color: '#8a6508' },
+      });
+      rzp.open();
+    } catch (err) {
+      errorMsg.textContent = err.message;
+      payBtn.disabled = false;
+      payBtn.textContent = 'Pay Now';
+    }
+  });
+}
+
+// ---------- SUCCESS ----------
+function renderSuccessView(id) {
+  document.getElementById('app').innerHTML = `
+    <div style="text-align:center; padding-top:60px;">
+      <h1 style="color:#2e6b2e;">✓ Order Confirmed!</h1>
+      <p>Thank you for your purchase. A confirmation will be sent to you shortly.</p>
+      ${id ? `<p style="color:#7a6f63; font-size:14px;">Order ID: ${id}</p>` : ''}
+      <a href="#home" class="btn" style="margin-top:20px;">Continue Shopping</a>
+    </div>
+  `;
+}
+</script>
+
+</body>
+</html>
